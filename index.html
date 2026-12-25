@@ -67,7 +67,6 @@ details summary{min-height:44px;display:flex;align-items:center;font-weight:600;
 <details class="panel"><summary>Ajustes de cámara y conteo</summary><div style="display:grid;gap:10px">
 <button id="edit">Mover recuadros</button>
 <label id="camL" hidden>Cámara<select id="camSel"></select></label>
-<label class="c"><input type="checkbox" id="oName" checked>Comprobar el nombre en cada sobre</label>
 <label class="c"><input type="checkbox" id="oDark">Comprimidos oscuros sobre fondo claro</label>
 <label><span>Umbral de brillo: <b id="vThr"></b></span><input type="range" id="oThr" min="0" max="250" value="0"></label>
 <label><span>Tamaño mínimo: <b id="vMin"></b></span><input type="range" id="oMin" min="5" max="300" value="30"></label>
@@ -336,13 +335,14 @@ if(old?.phase&&old.phase!=='name'&&!D.list.length){old.n=1;D.list.push(old);D.cu
 let S=D.list.find(q=>q.n===D.cur)||empty(), busy=false, dev=S.dev||null, adj=0, found=[], hist=[], src=null, editing=false, lockUntil=0;
 const cfg=store(loc,'sobres-cfg')||{};
 let boxes=cfg.boxes||{name:{x:.06,y:.05,w:.88,h:.16},pill:{x:.06,y:.28,w:.88,h:.66}};
-const opts=['oThr','oMin','oClean','oSep','oName','oDark'];
+const opts=['oThr','oMin','oClean','oSep','oDark'];
 for(const k of opts) if(cfg[k]!==undefined) $(k).type==='checkbox'?$(k).checked=cfg[k]:$(k).value=cfg[k];
 function saveCfg(){const c={boxes};for(const k of opts)c[k]=$(k).type==='checkbox'?$(k).checked:+$(k).value;store(loc,'sobres-cfg',c);
   $('vThr').textContent=+$('oThr').value||'automático';$('vMin').textContent=($('oMin').value/100).toFixed(2)+' % del recuadro';$('vClean').textContent=$('oClean').value;$('vSep').textContent=$('oSep').value+' %';}
 for(const k of opts)$(k).addEventListener('input',()=>{saveCfg();hist=[];if(src===pic)analyse();});
 function say(t,c=''){$('msg').textContent=t;$('msg').className=c;}
 const patText=q=>(q.pattern.map((v,i)=>`T${i+1}: ${v}`).join(', ')||'sin tomas')+(q.phase==='pattern'&&q.pattern.length?' (sin terminar)':'');
+const shown=()=>S.phase==='name'?['name','pill']:['pill'];
 const total=()=>S.phase==='pattern'?Math.max(0,found.length+adj):found.length;
 function draw(){
   const p=S.phase,n=src?total():'–';
@@ -388,7 +388,7 @@ function frame(t){
   ox.clearRect(0,0,cw,ch);if(!src||(src===vid&&vid.readyState<2))return;
   if(src===vid&&!dev&&t-last>120){last=t;analyse();}
   ox.font=`600 ${14*r}px system-ui`;
-  for(const[k,label]of[['name','Nombre'],['pill','Comprimidos']]){const b=boxes[k],x=b.x*cw,y=b.y*ch,w=b.w*cw,h=b.h*ch;
+  for(const[k,label]of[['name','Nombre'],['pill','Comprimidos']]){if(!shown().includes(k))continue;const b=boxes[k],x=b.x*cw,y=b.y*ch,w=b.w*cw,h=b.h*ch;
     ox.lineWidth=4*r;ox.strokeStyle='#000';ox.strokeRect(x,y,w,h);ox.lineWidth=2*r;ox.strokeStyle=k==='name'?'#ffd447':'#fff';ox.strokeRect(x,y,w,h);
     const m=ox.measureText(label).width+10*r;ox.fillStyle='#000c';ox.fillRect(x,y-20*r>0?y-20*r:y,m,20*r);ox.fillStyle=ox.strokeStyle;ox.fillText(label,x+5*r,(y-20*r>0?y-20*r:y)+15*r);
     if(editing){ox.beginPath();ox.arc(x+w,y+h,13*r,0,7);ox.fill();}}
@@ -399,8 +399,8 @@ function frame(t){
 let drag=null;
 const pos=e=>{const q=ov.getBoundingClientRect();return{x:(e.clientX-q.left)/q.width,y:(e.clientY-q.top)/q.height,rx:30/q.width,ry:30/q.height}};
 ov.onpointerdown=e=>{if(!editing)return;const p=pos(e);
-  for(const k of['name','pill']){const b=boxes[k];if(Math.abs(p.x-b.x-b.w)<p.rx&&Math.abs(p.y-b.y-b.h)<p.ry){drag={k,size:true};break;}}
-  if(!drag)for(const k of['name','pill']){const b=boxes[k];if(p.x>b.x&&p.x<b.x+b.w&&p.y>b.y&&p.y<b.y+b.h){drag={k,dx:p.x-b.x,dy:p.y-b.y};break;}}
+  for(const k of shown()){const b=boxes[k];if(Math.abs(p.x-b.x-b.w)<p.rx&&Math.abs(p.y-b.y-b.h)<p.ry){drag={k,size:true};break;}}
+  if(!drag)for(const k of shown()){const b=boxes[k];if(p.x>b.x&&p.x<b.x+b.w&&p.y>b.y&&p.y<b.y+b.h){drag={k,dx:p.x-b.x,dy:p.y-b.y};break;}}
   if(drag)ov.setPointerCapture(e.pointerId);};
 ov.onpointermove=e=>{if(!drag)return;const p=pos(e),b=boxes[drag.k],c=(v,a,z)=>Math.min(z,Math.max(a,v));
   if(drag.size){b.w=c(p.x-b.x,.1,1-b.x);b.h=c(p.y-b.y,.05,1-b.y);}else{b.x=c(p.x-drag.dx,0,1-b.w);b.y=c(p.y-drag.dy,0,1-b.h);}};
@@ -456,15 +456,10 @@ $('okName').onclick=()=>{const n=$('name').value.trim();if(n.length<2){say('Falt
 $('plus').onclick=()=>{adj++;draw();};$('minus').onclick=()=>{if(total()>0)adj--;draw();};
 const stamp=()=>{const d=new Date(),z=n=>String(n).padStart(2,'0');return`${d.getFullYear()}-${z(d.getMonth()+1)}-${z(d.getDate())} ${z(d.getHours())}:${z(d.getMinutes())}:${z(d.getSeconds())}`;};
 const tooSoon=()=>{if(Date.now()<lockUntil){say('Cambia de sobre antes de continuar.');return true;}lockUntil=Date.now()+1200;return false;};
-// Nombre distinto: devuelve texto del aviso, o null si coincide o no se comprueba
-async function nameIssue(){if(!$('oName').checked)return null;
-  try{say('Comprobando el nombre…');const n=await readName();return similar(n,S.name)>=.8?null:n.length>2?`En el sobre se lee «${n}», no «${S.name}».`:'No se ha podido leer el nombre del sobre.';}
-  catch(e){console.error(e);return'El lector de nombres no funciona aquí. Puedes desactivarlo en Ajustes.';}}
 function openDev(d){dev=d;$('devT').textContent=d.title;$('devP').textContent=d.text;$('why').value='';$('saveDev').disabled=true;say('');commit();$('dev').scrollIntoView({block:'center'});}
 $('savePat').onclick=()=>{if(tooSoon())return;run(async()=>{const v=steady();if(v===null){lockUntil=0;say('El conteo cambia. Mantén el sobre quieto.','bad');return;}
   const seen=Math.max(0,v+adj),a=adj;if(!seen){lockUntil=0;say('No se ve ningún comprimido.','bad');return;}
-  const ni=await nameIssue(),rec={seen,result:a?'Patrón, corregido a mano':'Patrón'};
-  if(ni)openDev({...rec,kind:'pattern',title:'Revisa el nombre',text:ni});else addPattern(rec);});};
+  addPattern({seen,result:a?'Patrón, corregido a mano':'Patrón'});});};
 function addPattern(r,comment=''){S.pattern.push(r.seen);S.log.push({day:1,take:S.take,exp:null,seen:r.seen,result:r.result,comment,time:stamp()});S.take++;nextShot();commit();say(`Toma ${S.take-1} guardada con ${r.seen}. Enseña la siguiente o termina el día.`,'ok');}
 $('endDay').onclick=()=>{S.phase='cmp';S.day=2;S.take=1;nextShot();commit();say(`Patrón fijado: ${S.pattern.length} ${S.pattern.length===1?'toma':'tomas'} al día. Enseña el primer sobre del día 2.`,'ok');};
 // ---------- Ajuste automático con el número real ----------
@@ -488,9 +483,9 @@ $('noTune').onclick=()=>{if(busy)return;samples=[];setOpts({oThr:0,oClean:1,oMin
 $('oDark').addEventListener('input',()=>{samples=[];tuneInfo('');});
 // ---------- Comparación ----------
 $('check').onclick=()=>{if(tooSoon())return;run(async()=>{const seen=steady();if(seen===null){lockUntil=0;say('El conteo cambia. Mantén el sobre quieto.','bad');return;}
-  const exp=S.pattern[S.take-1],ni=await nameIssue(),diff=seen!==exp;
-  if(!diff&&!ni){addCmp({exp,seen,result:'Correcto'});return;}
-  openDev({kind:'cmp',exp,seen,result:diff&&ni?'Número y nombre distintos':diff?'Número distinto':'Nombre sin confirmar',title:diff?`Se esperaban ${exp} y hay ${seen}`:'Revisa el nombre',text:[diff?`Día ${S.day}, toma ${S.take}. Cuenta el sobre a mano antes de seguir.`:'',ni||''].filter(Boolean).join(' ')});});};
+  const exp=S.pattern[S.take-1];
+  if(seen===exp)addCmp({exp,seen,result:'Correcto'});
+  else openDev({kind:'cmp',exp,seen,result:'Número distinto',title:`Se esperaban ${exp} y hay ${seen}`,text:`Día ${S.day}, toma ${S.take}. Cuenta el sobre a mano antes de seguir.`});});};
 $('missing').onclick=()=>openDev({kind:'cmp',exp:S.pattern[S.take-1],seen:null,result:'Falta el sobre',title:'Falta un sobre',text:`Día ${S.day}, toma ${S.take}.`});
 function addCmp(r,comment=''){const d=S.day,k=S.take;S.log.push({day:d,take:k,exp:r.exp,seen:r.seen,result:r.result,comment,time:stamp()});
   if(++S.take>S.pattern.length){S.take=1;S.day++;}nextShot();commit();say(`Día ${d}, toma ${k}: ${comment?'guardada con comentario':'correcta'}. Siguiente: día ${S.day}, toma ${S.take}.`,comment?'bad':'ok');}
