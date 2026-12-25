@@ -14,7 +14,7 @@ button,.file{min-height:48px;padding:10px 14px;border:1px solid var(--line);bord
 button.main{background:var(--btn);color:var(--btnink);border-color:var(--btn);width:100%;min-height:56px;font-size:18px}
 button:disabled{opacity:.45}:focus-visible,.file:focus-within{outline:3px solid var(--bad);outline-offset:2px}
 .row{display:flex;gap:8px;flex-wrap:wrap}.row>*{flex:1 1 130px}
-input[type=text],textarea,select{width:100%;min-height:48px;padding:10px;font:inherit;color:var(--ink);background:var(--panel);border:1px solid var(--dim);border-radius:8px}
+input[type=text],input[type=number],textarea,select{width:100%;min-height:48px;padding:10px;font:inherit;color:var(--ink);background:var(--panel);border:1px solid var(--dim);border-radius:8px}
 .panel{background:var(--panel);border-radius:10px;padding:14px;display:grid;gap:10px}
 </style></head><body><main>
 <header><h1 id="who">Control de sobres</h1><p class="dim" id="phase">Prueba de concepto. No sustituye la revisión del farmacéutico.</p></header>
@@ -47,6 +47,11 @@ input[type=text],textarea,select{width:100%;min-height:48px;padding:10px;font:in
 <label for="why"><b>Comentario excepcional (obligatorio)</b></label><textarea id="why" rows="3"></textarea>
 <div class="row"><button id="retry">Volver a mirar el sobre</button><button id="saveDev" disabled>Guardar con comentario</button></div></section>
 
+<details class="panel" id="tune"><summary>Ajuste automático del conteo</summary><div style="display:grid;gap:10px">
+<p class="dim">Enseña un sobre, cuenta los comprimidos a mano y escribe cuántos hay de verdad. Repítelo con 2 o 3 sobres distintos.</p>
+<label for="real"><b>Comprimidos que hay en este sobre</b></label>
+<div class="row"><input type="number" id="real" inputmode="numeric" min="1" max="60" step="1"><button id="doTune">Ajustar</button></div>
+<p id="tuneTxt" class="dim" role="status"></p><button id="noTune">Volver a los ajustes de fábrica</button></div></details>
 <style>
 #log table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}#log th,#log td{border-bottom:1px solid var(--line);padding:8px 6px;text-align:left;vertical-align:top;overflow-wrap:anywhere}
 #log th:not(:last-child){white-space:nowrap}#log th{font-size:14px;color:var(--dim)}tr.dev td{color:var(--bad);font-weight:600}
@@ -230,20 +235,29 @@ function morph(b,w,h,erode){ // elemento en cruz de 3x3
   }
   return o;
 }
+function toGray(img,w,h){
+  const g=new Uint8Array(w*h);
+  for(let i=0,j=0;i<g.length;i++,j+=4) g[i]=(img[j]*77+img[j+1]*150+img[j+2]*29)>>8;
+  return blur3(g,w,h);
+}
+function binarize(g,thr,dark){ // thr 0 = automático (Otsu); null si no hay contraste real (sobre vacío)
+  const hist=new Uint32Array(256); for(const v of g) hist[v]++;
+  const T=thr||otsu(hist,g.length);
+  let n0=0,s0=0,n1=0,s1=0; for(let i=0;i<256;i++) i<=T?(n0+=hist[i],s0+=i*hist[i]):(n1+=hist[i],s1+=i*hist[i]);
+  if(!n0||!n1||s1/n1-s0/n0<35) return null;
+  const bin=new Uint8Array(g.length); for(let i=0;i<g.length;i++) bin[i]=(dark?g[i]<=T:g[i]>T)?1:0;
+  return bin;
+}
+function open3(bin,w,h,n){
+  for(let i=0;i<n;i++) bin=morph(bin,w,h,true);
+  for(let i=0;i<n;i++) bin=morph(bin,w,h,false);
+  return bin;
+}
+const minPx=(w,h,min)=>Math.max(6,w*h*min/100);
 // Cuenta objetos en una imagen RGBA. opt: {thr 0=auto, min % del área, sep 0-1, clean, dark}
 function countPills(img,w,h,opt){
-  let g=new Uint8Array(w*h);
-  for(let i=0,j=0;i<g.length;i++,j+=4) g[i]=(img[j]*77+img[j+1]*150+img[j+2]*29)>>8;
-  g=blur3(g,w,h);
-  const hist=new Uint32Array(256); for(const v of g) hist[v]++;
-  const T=opt.thr||otsu(hist,g.length);
-  // Sin contraste real entre los dos grupos no hay objetos: evita contar ruido en un sobre vacío
-  let n0=0,s0=0,n1=0,s1=0; for(let i=0;i<256;i++) i<=T?(n0+=hist[i],s0+=i*hist[i]):(n1+=hist[i],s1+=i*hist[i]);
-  if(!n0||!n1||s1/n1-s0/n0<35) return [];
-  let bin=new Uint8Array(w*h); for(let i=0;i<g.length;i++) bin[i]=(opt.dark?g[i]<=T:g[i]>T)?1:0;
-  for(let i=0;i<opt.clean;i++) bin=morph(bin,w,h,true);
-  for(let i=0;i<opt.clean;i++) bin=morph(bin,w,h,false);
-  const {boxes,labels}=countBlobs(bin,w,h,Math.max(6,w*h*opt.min/100));
+  const bin=binarize(toGray(img,w,h),opt.thr,opt.dark); if(!bin) return [];
+  const {boxes,labels}=countBlobs(open3(bin,w,h,opt.clean),w,h,minPx(w,h,opt.min));
   const out=[];
   for(const b of boxes){
     let seeds=null;
@@ -252,6 +266,49 @@ function countPills(img,w,h,opt){
     else out.push({x:b.cx/w,y:b.cy/h,r:Math.max(b.maxx-b.minx+1,b.maxy-b.miny+1)/2*1.15/w,group:false});
   }
   return out;
+}
+// ---------- Ajuste automático ----------
+// Rejilla en las mismas unidades que los controles deslizantes
+const GRID={thr:[0,40,55,70,85,100,115,130,145,160,175,190,205,220,235],clean:[0,1,2,3,4],min:[5,10,20,30,45,70,100,150,220,300],sep:[35,45,55,60,70,80]};
+const gi=(t,c,m,s)=>((t*GRID.clean.length+c)*GRID.min.length+m)*GRID.sep.length+s;
+const GN=GRID.thr.length*GRID.clean.length*GRID.min.length*GRID.sep.length;
+// Conteo de una imagen con todas las combinaciones. Es un generador para no bloquear la pantalla.
+function* countTable(img,w,h,dark){
+  const g=toGray(img,w,h),tab=new Uint16Array(GN);
+  for(let t=0;t<GRID.thr.length;t++){
+    const base=binarize(g,GRID.thr[t],dark);
+    if(base) for(let c=0;c<GRID.clean.length;c++){
+      const {boxes,labels}=countBlobs(open3(base,w,h,GRID.clean[c]),w,h,minPx(w,h,GRID.min[0]/100));
+      if(boxes.length<=300) for(const b of boxes){
+        const conv=solidity(labels,w,b)>=0.92;
+        const k=GRID.sep.map(s=>conv?1:Math.max(1,splitCount(labels,b.label,w,h,b,s/100).seeds.length));
+        for(let m=0;m<GRID.min.length;m++) if(b.area>=minPx(w,h,GRID.min[m]/100)) for(let s=0;s<k.length;s++) tab[gi(t,c,m,s)]+=k[s];
+      }
+      yield;
+    }
+  }
+  return tab;
+}
+// samples: [{n, tabs:[...]}]. Elige lo que acierta en más sobres y, a igualdad, lo más estable:
+// aquello cuyos valores vecinos también aciertan.
+function bestSetting(samples){
+  const ok=new Float32Array(GN);
+  for(const q of samples) for(const tab of q.tabs) for(let i=0;i<GN;i++) if(tab[i]===q.n) ok[i]+=1/q.tabs.length;
+  const D=[GRID.thr.length,GRID.clean.length,GRID.min.length,GRID.sep.length];
+  let best=null;
+  for(let t=0;t<D[0];t++)for(let c=0;c<D[1];c++)for(let m=0;m<D[2];m++)for(let s=0;s<D[3];s++){
+    const v=ok[gi(t,c,m,s)]; if(!v) continue;
+    let near=0,cnt=0;
+    for(let dt=-2;dt<3;dt++)for(let dc=-1;dc<2;dc++)for(let dm=-2;dm<3;dm++)for(let ds=-1;ds<2;ds++){
+      const T=t+(t?dt:0),C=c+dc,M=m+dm,Z=s+ds; cnt++;
+      if(T<(t?1:0)||T>=D[0]||C<0||C>=D[1]||M<0||M>=D[2]||Z<0||Z>=D[3]) continue;
+      near+=ok[gi(T,C,M,Z)];
+    }
+    // Sin pruebas en contra, la separación se queda cerca del 60 %: los sobres sin comprimidos pegados no dicen nada de ella
+    const score=v*10+near/cnt-c*0.02+(t?0:0.1)-Math.abs(GRID.sep[s]-60)*0.02*samples.length;
+    if(!best||score>best.score) best={score,i:gi(t,c,m,s),thr:GRID.thr[t],clean:GRID.clean[c],min:GRID.min[m],sep:GRID.sep[s]};
+  }
+  return best;
 }
 const normName=s=>s.normalize('NFD').replace(/[\u0300-\u036f]/g,'').toUpperCase().replace(/[^A-Z ]/g,' ').replace(/\s+/g,' ').trim();
 function similar(a,b){ // 0..1, Levenshtein sobre nombres normalizados
@@ -294,7 +351,7 @@ function draw(){
   $('sName').hidden=p!=='name';$('sPat').style.display=p==='pattern'&&!dev?'grid':'none';$('sPat').hidden=false;$('sCmp').hidden=false;$('sCmp').style.display=p==='cmp'&&!dev?'grid':'none';
   $('nums').hidden=p==='name'||p==='end';$('exp').textContent=p==='cmp'?S.pattern[S.take-1]:'–';$('cnt').textContent=dev?(dev.seen??'–'):n;
   $('savePat').textContent=`Guardar toma ${S.take}: ${n} comprimidos`;
-  for(const k of['savePat','check','read'])$(k).disabled=busy||!src;
+  for(const k of['savePat','check','read','doTune'])$(k).disabled=busy||!src;
   $('endDay').disabled=busy||!S.pattern.length;$('okName').disabled=busy;$('missing').disabled=$('finish').disabled=busy;
   $('dev').hidden=!dev;$('log').hidden=p==='name';$('undo').disabled=!S.log.length||!!dev||busy;
   $('fresh').disabled=$('wipe').disabled=busy;$('pats').hidden=!D.list.length;
@@ -313,10 +370,13 @@ function commit(){keep();draw();}
 const W=()=>src===vid?vid.videoWidth:pic.width,H=()=>src===vid?vid.videoHeight:pic.height;
 function fit(){const a=W()/H();$('stage').style.aspectRatio=a;$('stage').style.width=`min(100%,${52*a}vh)`;}
 const tmp=document.createElement('canvas'),tx=tmp.getContext('2d',{willReadFrequently:true});
-function analyse(){
+function grab(){
   const b=boxes.pill,sw=b.w*W(),sh=b.h*H(),k=Math.min(1,420/Math.max(sw,sh)),w=Math.max(8,Math.round(sw*k)),h=Math.max(8,Math.round(sh*k));
-  tmp.width=w;tmp.height=h;tx.drawImage(src,b.x*W(),b.y*H(),sw,sh,0,0,w,h);
-  found=countPills(tx.getImageData(0,0,w,h).data,w,h,{thr:+$('oThr').value,min:$('oMin').value/100,sep:$('oSep').value/100,clean:+$('oClean').value,dark:$('oDark').checked});
+  tmp.width=w;tmp.height=h;tx.drawImage(src,b.x*W(),b.y*H(),sw,sh,0,0,w,h);return{d:tx.getImageData(0,0,w,h).data,w,h};
+}
+function analyse(){
+  const {d,w,h}=grab();
+  found=countPills(d,w,h,{thr:+$('oThr').value,min:$('oMin').value/100,sep:$('oSep').value/100,clean:+$('oClean').value,dark:$('oDark').checked});
   hist.push(found.length);if(hist.length>8)hist.shift();
   if(!dev){$('cnt').textContent=total();if(S.phase==='pattern')$('savePat').textContent=`Guardar toma ${S.take}: ${total()} comprimidos`;}
 }
@@ -407,6 +467,25 @@ $('savePat').onclick=()=>{if(tooSoon())return;run(async()=>{const v=steady();if(
   if(ni)openDev({...rec,kind:'pattern',title:'Revisa el nombre',text:ni});else addPattern(rec);});};
 function addPattern(r,comment=''){S.pattern.push(r.seen);S.log.push({day:1,take:S.take,exp:null,seen:r.seen,result:r.result,comment,time:stamp()});S.take++;nextShot();commit();say(`Toma ${S.take-1} guardada con ${r.seen}. Enseña la siguiente o termina el día.`,'ok');}
 $('endDay').onclick=()=>{S.phase='cmp';S.day=2;S.take=1;nextShot();commit();say(`Patrón fijado: ${S.pattern.length} ${S.pattern.length===1?'toma':'tomas'} al día. Enseña el primer sobre del día 2.`,'ok');};
+// ---------- Ajuste automático con el número real ----------
+let samples=[];const wait=ms=>new Promise(f=>setTimeout(f,ms));
+const setOpts=o=>{for(const k in o)$(k).value=o[k];saveCfg();adj=0;hist=[];if(src)analyse();};
+function tuneInfo(t,bad){$('tuneTxt').textContent=t;$('tuneTxt').style.color=bad?'var(--bad)':'';}
+$('doTune').onclick=()=>{const n=+$('real').value;
+  if(!Number.isInteger(n)||n<1||n>60){tuneInfo('Escribe un número entero entre 1 y 60.',true);$('real').focus();return;}
+  run(async()=>{
+    const shots=[grab()];if(src===vid)for(let i=0;i<2;i++){await wait(200);shots.push(grab());}
+    const tabs=[],dark=$('oDark').checked,steps=shots.length*GRID.thr.length*GRID.clean.length;let k=0,t0=performance.now();
+    for(const q of shots){const it=countTable(q.d,q.w,q.h,dark);let z;while(!(z=it.next()).done){k++;if(performance.now()-t0>60){tuneInfo(`Probando ajustes… ${Math.min(99,Math.round(k/steps*100))} %`);await wait(0);t0=performance.now();}}tabs.push(z.value);}
+    const now={n,tabs},hit=(q,i)=>q.tabs.filter(t=>t[i]===q.n).length>=q.tabs.length*.6;
+    if(!bestSetting([now])){tuneInfo(`No encuentro ningún ajuste que dé ${n}. No he cambiado nada. Mejora la luz, separa los comprimidos o revisa que el recuadro no incluya texto.`,true);return;}
+    const all=[...samples,now].slice(-6),b=bestSetting(all),good=all.filter(q=>hit(q,b.i)).length;
+    samples=all;setOpts({oThr:b.thr,oClean:b.clean,oMin:b.min,oSep:b.sep});$('real').value='';
+    if(good===all.length)tuneInfo(`Ajustado con ${all.length} ${all.length===1?'sobre':'sobres'}. Comprueba que hay un círculo sobre cada comprimido.${all.length<3?' Repite con otro sobre distinto.':''}`);
+    else tuneInfo(`Ajuste parcial: acierta ${good} de ${all.length} sobres. Si te equivocaste en algún número, vuelve a los ajustes de fábrica y empieza de nuevo.`,true);
+  });};
+$('noTune').onclick=()=>{if(busy)return;samples=[];setOpts({oThr:0,oClean:1,oMin:30,oSep:60});draw();tuneInfo('Ajustes de fábrica recuperados.');};
+$('oDark').addEventListener('input',()=>{samples=[];tuneInfo('');});
 // ---------- Comparación ----------
 $('check').onclick=()=>{if(tooSoon())return;run(async()=>{const seen=steady();if(seen===null){lockUntil=0;say('El conteo cambia. Mantén el sobre quieto.','bad');return;}
   const exp=S.pattern[S.take-1],ni=await nameIssue(),diff=seen!==exp;
